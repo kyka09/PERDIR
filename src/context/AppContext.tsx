@@ -22,6 +22,13 @@ import {
   markSessionExpired,
   setRememberMe,
 } from '@/lib/storageAdapter';
+import { idbClearAllOfflineData, idbGetCache, idbSetCache } from '@/lib/offlineDb';
+import {
+  enqueueMutation,
+  flushSyncQueue,
+  getPendingSyncCount,
+  subscribeNetworkAndVisibility,
+} from '@/lib/syncManager';
 
 const LOCAL_KEY = 'cours_audio_app_state_v1';
 
@@ -37,6 +44,13 @@ interface AudioPlayerState {
   showTranscript: boolean;
 }
 
+export interface SiteSettings {
+  id: string;
+  registrations_open: boolean;
+  maintenance_banner: string;
+  updated_at: string;
+}
+
 interface AppContextValue {
   courses: CourseItem[];
   annales: AnnaleItem[];
@@ -47,6 +61,9 @@ interface AppContextValue {
   authReady: boolean;
   rememberMe: boolean;
   sessionExpiredNotice: boolean;
+  isOnline: boolean;
+  pendingSyncCount: number;
+  siteSettings: SiteSettings;
   preferences: UserPreferences;
   syncStatus: 'idle' | 'hydrating' | 'saving' | 'saved' | 'local';
   allUsers: UserProfile[];
@@ -57,6 +74,17 @@ interface AppContextValue {
   showToast: (msg: string) => void;
   updatePreferences: (patch: Partial<UserPreferences>) => void;
   setRememberMeOption: (enabled: boolean) => Promise<void>;
+  getAccessToken: () => Promise<string | null>;
+  syncNow: () => Promise<{ synced: number; failed: number; remaining: number }>;
+  queueOfflineAnnale: (payload: {
+    annaleId: string;
+    annaleTitle: string;
+    officialCorrection: string;
+    rubric: string[];
+    pastedText: string;
+    fileName: string;
+  }) => Promise<void>;
+  refreshSiteSettings: () => Promise<void>;
   // Audio controls
   playCourseAudio: (courseId: string, track: 1 | 2, startTimeSec?: number) => void;
   togglePlayPause: () => void;
@@ -123,6 +151,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [rememberMe, setRememberMeState] = useState(true);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
+  const [isOnline, setIsOnline] = useState(true);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>({
+    id: 'global',
+    registrations_open: true,
+    maintenance_banner: '',
+    updated_at: new Date().toISOString(),
+  });
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_USER_PREFERENCES);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'hydrating' | 'saving' | 'saved' | 'local'>(
     isSupabaseConfigured ? 'idle' : 'local'
@@ -319,6 +355,132 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setRememberMeState(enabled);
     await setRememberMe(enabled);
   }, []);
+
+  const getAccessToken = useCallback(async (): Promise<string | null> => {
+    const sb = getSupabaseClient();
+    if (!sb) return null;
+    const { data } = await sb.auth.getSession();
+    return data.session?.access_token || null;
+  }, []);
+
+  const refreshSiteSettings = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/settings', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.settings) {
+          setSiteSettings(data.settings as SiteSettings);
+          void idbSetCache('site_settings', data.settings);
+        }
+      }
+    } catch {
+      const cached = await idbGetCache<SiteSettings>('site_settings');
+      if (cached) setSiteSettings(cached);
+    }
+  }, []);
+
+  const syncNow = useCallback(async () => {
+    setSyncStatus('saving');
+    const result = await flushSyncQueue({
+      getAccessToken,
+      onAnnaleCorrected: ({ client_mutation_id, annaleId, annaleTitle, fileName, feedback }) => {
+        setSubmissions((prev) => {
+          const withoutPending = prev.filter((s) => s.id !== `pending-${client_mutation_id}`);
+          return [
+            {
+              id: `sub-${Date.now()}`,
+              annale_id: annaleId,
+              annale_title: annaleTitle,
+              file_name: fileName,
+              strict_score: feedback.strict_score,
+              feedback,
+              created_at: new Date().toISOString(),
+            },
+            ...withoutPending,
+          ];
+        });
+        showToast(`✅ Copie hors-ligne corrigée : ${feedback.strict_score}/20`);
+      },
+      onConflict: (msg) => showToast(`ℹ️ ${msg}`),
+      onQueueChanged: (count) => setPendingSyncCount(count),
+    });
+    setPendingSyncCount(result.remaining);
+    setSyncStatus(result.remaining === 0 ? 'saved' : 'idle');
+    if (result.synced > 0) {
+      showToast(`☁️ ${result.synced} élément(s) synchronisé(s)`);
+    }
+    return result;
+  }, [getAccessToken, showToast]);
+
+  const queueOfflineAnnale = useCallback(
+    async (payload: {
+      annaleId: string;
+      annaleTitle: string;
+      officialCorrection: string;
+      rubric: string[];
+      pastedText: string;
+      fileName: string;
+    }) => {
+      const item = await enqueueMutation('submit_annale', payload);
+      const count = await getPendingSyncCount();
+      setPendingSyncCount(count);
+      setSubmissions((prev) => [
+        {
+          id: `pending-${item.client_mutation_id}`,
+          annale_id: payload.annaleId,
+          annale_title: `${payload.annaleTitle} — En attente d’analyse serveur`,
+          file_name: payload.fileName,
+          strict_score: 0,
+          feedback: {
+            strict_score: 0,
+            verdict: 'En attente d’analyse serveur (hors ligne). Envoi automatique dès le retour du réseau.',
+            points_acquis: [],
+            manques_precis: [],
+            axes_reecriture: [],
+            grille_detaillee: [],
+            mode: 'moteur-strict-local',
+          },
+          created_at: item.updated_at,
+        },
+        ...prev,
+      ]);
+      showToast('📥 Copie mise en file hors-ligne : analyse automatique dès le retour du réseau.');
+    },
+    [showToast]
+  );
+
+  // Network listeners (@capacitor/network + Web online/visibilitychange) & IndexedDB cache bootstrap
+  useEffect(() => {
+    void getPendingSyncCount().then(setPendingSyncCount);
+    void refreshSiteSettings();
+    void idbGetCache<AnnaleSubmission[]>('submissions').then((cachedSubs) => {
+      if (cachedSubs && cachedSubs.length > 0) {
+        setSubmissions((prev) => (prev.length === 0 ? cachedSubs : prev));
+      }
+    });
+
+    const unsub = subscribeNetworkAndVisibility(
+      (online) => setIsOnline(online),
+      () => {
+        void syncNow();
+        void refreshSiteSettings();
+      }
+    );
+
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      void syncNow();
+    }
+
+    return unsub;
+  }, [refreshSiteSettings, syncNow]);
+
+  // Mirror heavy datasets into IndexedDB for offline resilience
+  useEffect(() => {
+    if (isHydratingCloudRef.current) return;
+    void idbSetCache('courses', courses);
+    void idbSetCache('annales', annales);
+    void idbSetCache('submissions', submissions);
+  }, [courses, annales, submissions]);
 
   // Hydrate persisted state from localStorage (guest/local fallback) + Supabase Auth listener
   useEffect(() => {
@@ -985,7 +1147,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSubmissions([]);
     setPreferences(DEFAULT_USER_PREFERENCES);
     setSyncStatus(isSupabaseConfigured ? 'idle' : 'local');
+    setPendingSyncCount(0);
     await clearAllAuthStorage();
+    await idbClearAllOfflineData();
     showToast('Déconnexion effectuée');
   }, [showToast]);
 
@@ -1074,6 +1238,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authReady,
         rememberMe,
         sessionExpiredNotice,
+        isOnline,
+        pendingSyncCount,
+        siteSettings,
         preferences,
         syncStatus,
         allUsers,
@@ -1084,6 +1251,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         showToast,
         updatePreferences,
         setRememberMeOption,
+        getAccessToken,
+        syncNow,
+        queueOfflineAnnale,
+        refreshSiteSettings,
         playCourseAudio,
         togglePlayPause,
         stopAudio,

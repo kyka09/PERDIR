@@ -2,13 +2,25 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { BookOpen, FileCheck2, Headphones, ShieldCheck, Settings, UserCircle2, LogOut } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  FileCheck2,
+  Headphones,
+  ShieldCheck,
+  Settings,
+  UserCircle2,
+  LogOut,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+} from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { getUIStrings } from '@/lib/i18n';
 
 export function Navbar() {
   const pathname = usePathname();
-  const { user, preferences, syncStatus, signOut, supabaseEnabled } = useApp();
+  const { user, preferences, isOnline, pendingSyncCount, siteSettings, signOut } = useApp();
   const t = getUIStrings(preferences.language);
 
   const navMap = {
@@ -20,14 +32,6 @@ export function Navbar() {
     .map((id) => navMap[id])
     .filter((tab) => tab && tab.visible);
 
-  const syncBadgeLabel = !supabaseEnabled
-    ? t.cloudLocal
-    : syncStatus === 'saving'
-      ? t.cloudSaving
-      : syncStatus === 'hydrating'
-        ? t.cloudHydrating
-        : t.cloudSynced;
-
   return (
     <header className="navbar">
       <div className="nav-inner">
@@ -36,9 +40,9 @@ export function Navbar() {
             <Headphones size={18} />
           </div>
           <div>
-            <div>Cours Audio PERDIR</div>
+            <div>PrepPerdir</div>
             <div style={{ fontSize: '0.7rem', color: 'var(--gold)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-              PWA • Audio • Quiz 30 Q • Annales
+              PERDIR 2027 • Audio • Quiz • Annales
             </div>
           </div>
         </Link>
@@ -89,8 +93,25 @@ export function Navbar() {
           )}
 
           {preferences.showCloudBadge && (
-            <span className={`badge ${supabaseEnabled ? 'badge-emerald' : 'badge-gold'}`} title="État de synchronisation cloud Supabase">
-              {syncBadgeLabel}
+            <span
+              className={`badge ${
+                !isOnline ? 'badge-rose' : pendingSyncCount > 0 ? 'badge-gold' : 'badge-emerald'
+              }`}
+              title="État réseau & file de synchronisation hors-ligne"
+            >
+              {!isOnline ? (
+                <>
+                  <WifiOff size={12} /> Hors ligne{pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}
+                </>
+              ) : pendingSyncCount > 0 ? (
+                <>
+                  <RefreshCw size={12} /> Sync : {pendingSyncCount} en attente
+                </>
+              ) : (
+                <>
+                  <Wifi size={12} /> En ligne
+                </>
+              )}
             </span>
           )}
 
@@ -101,6 +122,27 @@ export function Navbar() {
           )}
         </nav>
       </div>
+
+      {siteSettings.maintenance_banner && (
+        <div
+          style={{
+            background: 'rgba(245, 158, 11, 0.16)',
+            borderTop: '1px solid rgba(245, 158, 11, 0.4)',
+            padding: '0.45rem 1.25rem',
+            textAlign: 'center',
+            fontSize: '0.82rem',
+            fontWeight: 600,
+            color: 'var(--gold)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.45rem',
+          }}
+        >
+          <AlertTriangle size={14} />
+          <span>{siteSettings.maintenance_banner}</span>
+        </div>
+      )}
     </header>
   );
 }

@@ -11,6 +11,7 @@ export default function AuthPage() {
     user,
     rememberMe,
     sessionExpiredNotice,
+    siteSettings,
     setRememberMeOption,
     signIn,
     signUp,
@@ -57,6 +58,11 @@ export default function AuthPage() {
       if (!res.ok) setError(res.error || 'Connexion refusée.');
       else showToast('✅ Connexion réussie !');
     } else {
+      if (!siteSettings.registrations_open) {
+        setError('Les nouvelles inscriptions sont temporairement fermées par l’administrateur.');
+        setBusy(false);
+        return;
+      }
       const res = await signUp(email, login, password);
       if (!res.ok) setError(res.error || 'Inscription impossible.');
       else setInfo(supabaseEnabled ? 'Compte créé ! Vérifiez votre boîte mail pour confirmer votre adresse.' : 'Compte créé et connecté.');

@@ -10,7 +10,7 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DRAFT_KEY = 'annale_copy_v1';
 
 export default function AnnalesPage() {
-  const { annales, submissions, addSubmission, showToast } = useApp();
+  const { annales, submissions, isOnline, addSubmission, queueOfflineAnnale, showToast } = useApp();
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [selectedAnnaleId, setSelectedAnnaleId] = useState<string>('__libre__');
   const [customSubjectTitle, setCustomSubjectTitle] = useState('');
@@ -77,6 +77,25 @@ export default function AnnalesPage() {
       return;
     }
 
+    const effectiveTitle = isFree
+      ? customSubjectTitle.trim() || 'Autre session / Sujet libre'
+      : annale!.title;
+
+    // Offline-first: if offline and text copy provided, enqueue into IndexedDB sync_queue
+    if (!isOnline && pastedCopy.trim().length >= 30 && !file) {
+      await queueOfflineAnnale({
+        annaleId: isFree ? '__libre__' : annale!.id,
+        annaleTitle: effectiveTitle,
+        officialCorrection: annale?.official_correction || '',
+        rubric: annale?.rubric || [],
+        pastedText: pastedCopy.trim(),
+        fileName: 'Copie hors-ligne.txt',
+      });
+      await clearPersistentDraft(DRAFT_KEY);
+      setDraftSavedAt(null);
+      return;
+    }
+
     setSubmitting(true);
     setNetworkError(null);
     const controller = new AbortController();
@@ -84,9 +103,6 @@ export default function AnnalesPage() {
 
     try {
       const fd = new FormData();
-      const effectiveTitle = isFree
-        ? customSubjectTitle.trim() || 'Autre session / Sujet libre'
-        : annale!.title;
       fd.append('annaleId', isFree ? '__libre__' : annale!.id);
       fd.append('annaleTitle', effectiveTitle);
       fd.append('officialCorrection', annale?.official_correction || '');

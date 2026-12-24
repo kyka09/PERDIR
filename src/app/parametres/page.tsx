@@ -11,6 +11,7 @@ import {
   Lock,
   LogOut,
   Moon,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -28,6 +29,8 @@ export default function ParametresPage() {
   const {
     user,
     rememberMe,
+    isOnline,
+    pendingSyncCount,
     preferences,
     syncStatus,
     supabaseEnabled,
@@ -36,8 +39,10 @@ export default function ParametresPage() {
     submissions,
     updatePreferences,
     toggleReminders,
+    syncNow,
     signOut,
   } = useApp();
+  const [syncingNow, setSyncingNow] = useState(false);
 
   const t = getUIStrings(preferences.language);
 
@@ -162,6 +167,23 @@ export default function ParametresPage() {
           </label>
 
           <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', marginTop: 'auto', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={syncingNow || !isOnline}
+              onClick={async () => {
+                setSyncingNow(true);
+                await syncNow();
+                setSyncingNow(false);
+              }}
+            >
+              <RefreshCw size={14} />{' '}
+              {syncingNow
+                ? 'Synchronisation…'
+                : pendingSyncCount > 0
+                  ? `Synchroniser maintenant (${pendingSyncCount})`
+                  : 'Synchroniser maintenant'}
+            </button>
             {user.role === 'admin' && (
               <Link href="/admin" className="btn btn-gold">
                 <ShieldCheck size={15} /> {t.openAdminBtn}
@@ -172,14 +194,21 @@ export default function ParametresPage() {
                 <LogOut size={15} /> {t.signOutBtn}
               </button>
             ) : (
-              <>
-                <button type="button" className="btn btn-rose" onClick={() => void handleSignOut()}>
-                  Confirmer la déconnexion
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmLogout(false)}>
-                  Annuler
-                </button>
-              </>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', width: '100%' }}>
+                {pendingSyncCount > 0 && (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--gold)', fontWeight: 600 }}>
+                    ⚠️ Attention : {pendingSyncCount} élément(s) local(aux) en attente de synchronisation seront supprimés à la déconnexion.
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-rose" onClick={() => void handleSignOut()}>
+                    Confirmer la déconnexion
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmLogout(false)}>
+                    Annuler
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 

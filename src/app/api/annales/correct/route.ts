@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { RedFlagViolation, StrictCorrectionFeedback } from '@/lib/types';
+import { buildCorsHeaders } from '@/lib/admin-auth';
 import {
   applyRedFlagCeilings,
   detectSubjectCoherence,
@@ -11,7 +12,12 @@ import {
 const ALLOWED_EXTS = ['.pdf', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
+export async function OPTIONS(req: NextRequest) {
+  return new NextResponse(null, { status: 204, headers: buildCorsHeaders(req) });
+}
+
 export async function POST(req: NextRequest) {
+  const corsHeaders = buildCorsHeaders(req);
   try {
     const formData = await req.formData();
     const annaleId = String(formData.get('annaleId') || '__libre__');
@@ -182,9 +188,9 @@ Retourne UNIQUEMENT un JSON valide respectant exactement ce schéma :
       extractedText ||
       `Document déposé (${file?.name || 'copie'}). Ajoutez GEMINI_API_KEY pour l’OCR/lecture directe des PDF et images.`;
     const feedback = runStrictSemanticAnalysis(fallbackText, annaleId, annaleTitle, activeRubric);
-    return NextResponse.json({ feedback });
+    return NextResponse.json({ feedback }, { headers: corsHeaders });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Erreur interne';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: msg }, { status: 500, headers: corsHeaders });
   }
 }

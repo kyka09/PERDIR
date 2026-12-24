@@ -312,3 +312,50 @@ values
   ('course-documents', 'course-documents', true),
   ('annale-submissions', 'annale-submissions', false)
 on conflict (id) do nothing;
+
+-- ----------------------------------------------------------------------------
+-- 10. ADMIN AUDIT LOGS, SITE SETTINGS & OFFLINE SYNC IDEMPOTENCY
+-- ----------------------------------------------------------------------------
+create table if not exists public.admin_audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  actor_id uuid references public.profiles(id) on delete set null,
+  actor_login text not null,
+  action text not null,
+  target_type text not null,
+  target_id text,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+alter table public.admin_audit_logs enable row level security;
+create policy "admin_audit_select_admin_only" on public.admin_audit_logs
+  for select to authenticated using (public.is_admin());
+create policy "admin_audit_insert_admin_only" on public.admin_audit_logs
+  for insert to authenticated with check (public.is_admin());
+
+create table if not exists public.site_settings (
+  id text primary key default 'global',
+  registrations_open boolean not null default true,
+  maintenance_banner text not null default '',
+  updated_by uuid references public.profiles(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+insert into public.site_settings (id, registrations_open, maintenance_banner)
+values ('global', true, '') on conflict (id) do nothing;
+alter table public.site_settings enable row level security;
+create policy "site_settings_select_public" on public.site_settings
+  for select to anon, authenticated using (true);
+create policy "site_settings_write_admin_only" on public.site_settings
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+create table if not exists public.sync_mutations (
+  client_mutation_id uuid primary key,
+  user_id uuid references public.profiles(id) on delete cascade,
+  mutation_type text not null,
+  status text not null default 'synced',
+  applied_at timestamptz not null default now()
+);
+alter table public.sync_mutations enable row level security;
+create policy "sync_mutations_own_or_admin" on public.sync_mutations
+  for all to authenticated
+  using (user_id = (select auth.uid()) or public.is_admin())
+  with check (user_id = (select auth.uid()) or public.is_admin());
