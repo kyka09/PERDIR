@@ -187,11 +187,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const sb = getSupabaseClient();
     if (sb) {
-      sb.auth.getUser().then(async ({ data }) => {
-        if (!data.user) return;
-        const { data: prof } = await sb.from('profiles').select('*').eq('id', data.user.id).single();
-        if (prof) setUser(prof as UserProfile);
+      const syncSupabaseUser = async (authUser: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null) => {
+        if (!authUser) return;
+        const { data: prof } = await sb.from('profiles').select('*').eq('id', authUser.id).single();
+        if (prof) {
+          setUser(prof as UserProfile);
+        } else {
+          const fallbackLogin =
+            (typeof authUser.user_metadata?.login === 'string' && authUser.user_metadata.login.trim()) ||
+            (authUser.email ? authUser.email.split('@')[0] : 'Utilisateur');
+          setUser({
+            id: authUser.id,
+            email: authUser.email || '',
+            login: fallbackLogin,
+            role: 'user',
+            status: 'active',
+            reminders_enabled: true,
+            last_login_at: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+          });
+        }
+      };
+
+      sb.auth.getUser().then(({ data }) => {
+        void syncSupabaseUser(data.user);
       });
+
+      const { data: authSub } = sb.auth.onAuthStateChange((_event, session) => {
+        if (session?.user) {
+          void syncSupabaseUser(session.user);
+        }
+      });
+
+      return () => {
+        authSub.subscription.unsubscribe();
+      };
     }
   }, []);
 
