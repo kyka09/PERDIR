@@ -12,7 +12,7 @@ export function Navbar() {
   const items = [
     { href: '/', label: 'Cours & Tableau de bord', icon: BookOpen },
     { href: '/annales', label: 'Annales & Correction stricte', icon: FileCheck2 },
-    { href: '/auth', label: user ? `Compte (${user.login})` : 'Connexion / Inscription', icon: UserCircle2 },
+    { href: '/auth', label: user ? user.login : 'Connexion / Inscription', icon: UserCircle2, isUser: Boolean(user) },
   ];
 
   return (
@@ -35,7 +35,22 @@ export function Navbar() {
             const Icon = it.icon;
             const active = it.href === '/' ? pathname === '/' : pathname.startsWith(it.href);
             return (
-              <Link key={it.href} href={it.href} className={`nav-link ${active ? 'active' : ''}`}>
+              <Link
+                key={it.href}
+                href={it.href}
+                className={`nav-link ${active ? 'active' : ''}`}
+                style={
+                  it.isUser
+                    ? {
+                        borderColor: 'rgba(16, 185, 129, 0.45)',
+                        background: active ? undefined : 'rgba(16, 185, 129, 0.12)',
+                        color: 'var(--emerald-light, #6ee7b7)',
+                        fontWeight: 700,
+                      }
+                    : undefined
+                }
+                title={it.isUser ? `Connecté en tant que ${it.label} — Voir le profil` : 'Connexion / Inscription'}
+              >
                 <Icon size={15} />
                 <span>{it.label}</span>
               </Link>
