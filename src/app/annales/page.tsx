@@ -1,9 +1,13 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { AlertOctagon, AlertTriangle, CheckCircle2, Download, FileUp, Scale, ShieldAlert, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertOctagon, AlertTriangle, CheckCircle2, Download, FileUp, RotateCcw, Save, Scale, ShieldAlert, Sparkles } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { clearPersistentDraft, loadPersistentDraft, savePersistentDraft } from '@/lib/storageAdapter';
 import type { StrictCorrectionFeedback } from '@/lib/types';
+
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const DRAFT_KEY = 'annale_copy_v1';
 
 export default function AnnalesPage() {
   const { annales, submissions, addSubmission, showToast } = useApp();
@@ -14,7 +18,40 @@ export default function AnnalesPage() {
   const [file, setFile] = useState<File | null>(null);
   const [pastedCopy, setPastedCopy] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [networkError, setNetworkError] = useState<string | null>(null);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [latestResult, setLatestResult] = useState<StrictCorrectionFeedback | null>(null);
+  const draftLoadedRef = useRef(false);
+
+  // Restore saved draft on mount (survives Android OS kill & reboot via @capacitor/preferences)
+  useEffect(() => {
+    void loadPersistentDraft<{ selectedAnnaleId?: string; customSubjectTitle?: string; pastedCopy?: string; savedAt?: string }>(DRAFT_KEY).then(
+      (draft) => {
+        if (draft) {
+          if (draft.selectedAnnaleId) setSelectedAnnaleId(draft.selectedAnnaleId);
+          if (draft.customSubjectTitle) setCustomSubjectTitle(draft.customSubjectTitle);
+          if (draft.pastedCopy) setPastedCopy(draft.pastedCopy);
+          if (draft.savedAt) setDraftSavedAt(draft.savedAt);
+        }
+        draftLoadedRef.current = true;
+      }
+    );
+  }, []);
+
+  // Auto-save draft every 3 seconds when typing
+  useEffect(() => {
+    if (!draftLoadedRef.current) return;
+    const timer = setTimeout(() => {
+      if (pastedCopy.trim().length > 0 || customSubjectTitle.trim().length > 0) {
+        void savePersistentDraft(DRAFT_KEY, {
+          selectedAnnaleId,
+          customSubjectTitle,
+          pastedCopy,
+        }).then(() => setDraftSavedAt(new Date().toISOString()));
+      }
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [selectedAnnaleId, customSubjectTitle, pastedCopy]);
 
   const visibleAnnales = useMemo(() => annales.filter((a) => a.is_published), [annales]);
   const years = useMemo(
@@ -27,17 +64,24 @@ export default function AnnalesPage() {
     [visibleAnnales, yearFilter]
   );
 
-  const handleUploadSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runSubmission = async () => {
     const isFree = selectedAnnaleId === '__libre__';
     const annale = isFree ? null : visibleAnnales.find((a) => a.id === selectedAnnaleId);
     if (!isFree && !annale) return;
+    if (file && file.size > MAX_FILE_BYTES) {
+      showToast('⚠️ Fichier trop volumineux (limite stricte : 10 Mo sur mobile et web).');
+      return;
+    }
     if (!file && pastedCopy.trim().length < 30) {
       showToast('⚠️ Déposez un fichier (PDF, DOCX, TXT, image) ou collez votre copie (≥ 30 car.).');
       return;
     }
 
     setSubmitting(true);
+    setNetworkError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 90000); // 90s generous timeout for 4G/LLM
+
     try {
       const fd = new FormData();
       const effectiveTitle = isFree
@@ -50,9 +94,15 @@ export default function AnnalesPage() {
       if (file) fd.append('file', file);
       if (pastedCopy.trim()) fd.append('pastedText', pastedCopy.trim());
 
-      const res = await fetch('/api/annales/correct', { method: 'POST', body: fd });
+      const res = await fetch('/api/annales/correct', {
+        method: 'POST',
+        body: fd,
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       const data = await res.json();
       if (!res.ok) {
+        setNetworkError(data.error || 'Erreur serveur lors de l’analyse.');
         showToast(`❌ ${data.error || 'Erreur lors de l’analyse.'}`);
         return;
       }
@@ -68,12 +118,27 @@ export default function AnnalesPage() {
         feedback: fb,
         created_at: new Date().toISOString(),
       });
+      await clearPersistentDraft(DRAFT_KEY);
+      setDraftSavedAt(null);
       showToast(`⚖️ Correction stricte terminée : ${fb.strict_score}/20`);
-    } catch {
-      showToast('❌ Impossible de contacter l’API de correction.');
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      setNetworkError(
+        isTimeout
+          ? 'Délai dépassé (90 s) sur réseau lent. Votre texte est intact : cliquez sur Réessayer.'
+          : 'Connexion réseau interrompue (4G/Wi-Fi). Votre texte est sauvegardé : cliquez sur Réessayer.'
+      );
+      showToast('❌ Connexion interrompue — votre brouillon est conservé.');
     } finally {
+      clearTimeout(timeoutId);
       setSubmitting(false);
     }
+  };
+
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    await runSubmission();
   };
 
   return (
@@ -128,18 +193,34 @@ export default function AnnalesPage() {
             )}
 
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>Fichier de votre copie (optionnel si texte collé)</label>
+              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>Fichier de votre copie (optionnel si texte collé — max 10 Mo)</label>
               <input
                 type="file"
                 accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp"
                 className="input"
                 style={{ width: '100%' }}
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                onChange={(e) => {
+                  const picked = e.target.files?.[0] || null;
+                  if (picked && picked.size > MAX_FILE_BYTES) {
+                    showToast('⚠️ Fichier supérieur à 10 Mo : compressez-le avant envoi.');
+                    e.target.value = '';
+                    setFile(null);
+                    return;
+                  }
+                  setFile(picked);
+                }}
               />
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>Ou collez votre note / plan / devoir rédigé</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.3rem', gap: '0.5rem' }}>
+                <label style={{ fontSize: '0.8rem', fontWeight: 700 }}>Ou collez votre note / plan / devoir rédigé</label>
+                {draftSavedAt && (
+                  <span style={{ fontSize: '0.73rem', color: 'var(--emerald)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                    <Save size={12} /> Brouillon sauvegardé ({new Date(draftSavedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})
+                  </span>
+                )}
+              </div>
               <textarea
                 className="textarea"
                 rows={7}
@@ -150,8 +231,34 @@ export default function AnnalesPage() {
               />
             </div>
 
+            {networkError && (
+              <div
+                style={{
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: 12,
+                  background: 'rgba(244, 63, 94, 0.12)',
+                  border: '1px solid rgba(244, 63, 94, 0.45)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.5rem',
+                  fontSize: '0.83rem',
+                }}
+              >
+                <span style={{ color: '#fb7185', fontWeight: 600 }}>⚠️ {networkError}</span>
+                <button
+                  type="button"
+                  className="btn btn-gold btn-sm"
+                  style={{ alignSelf: 'flex-start' }}
+                  disabled={submitting}
+                  onClick={() => void runSubmission()}
+                >
+                  <RotateCcw size={14} /> Réessayer sans perdre mon texte
+                </button>
+              </div>
+            )}
+
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              <Scale size={15} /> {submitting ? 'Analyse stricte en cours...' : 'Soumettre à la correction stricte'}
+              <Scale size={15} /> {submitting ? 'Analyse juridique et réglementaire en cours...' : 'Soumettre à la correction stricte'}
             </button>
           </form>
         </div>

@@ -7,7 +7,18 @@ import { useApp } from '@/context/AppContext';
 import { getSupabaseClient } from '@/lib/supabase';
 
 export default function AuthPage() {
-  const { user, signIn, signUp, signOut, toggleReminders, supabaseEnabled, showToast } = useApp();
+  const {
+    user,
+    rememberMe,
+    sessionExpiredNotice,
+    setRememberMeOption,
+    signIn,
+    signUp,
+    signOut,
+    toggleReminders,
+    supabaseEnabled,
+    showToast,
+  } = useApp();
   const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>('login');
   const [email, setEmail] = useState('');
   const [login, setLogin] = useState('');
@@ -42,7 +53,7 @@ export default function AuthPage() {
     }
 
     if (mode === 'login') {
-      const res = await signIn(login || email, password);
+      const res = await signIn(login || email, password, rememberMe);
       if (!res.ok) setError(res.error || 'Connexion refusée.');
       else showToast('✅ Connexion réussie !');
     } else {
@@ -131,6 +142,23 @@ export default function AuthPage() {
             : 'Indiquez votre adresse e-mail pour recevoir un lien de réinitialisation.'}
         </p>
 
+        {sessionExpiredNotice && mode === 'login' && (
+          <div
+            style={{
+              padding: '0.7rem 0.9rem',
+              borderRadius: 10,
+              marginBottom: '0.9rem',
+              background: 'rgba(245, 158, 11, 0.14)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              color: 'var(--gold)',
+              fontSize: '0.84rem',
+              fontWeight: 600,
+            }}
+          >
+            Votre session a expiré, veuillez vous reconnecter.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
           {(mode === 'signup' || mode === 'forgot') && (
             <input
@@ -161,6 +189,27 @@ export default function AuthPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
+          )}
+
+          {mode === 'login' && (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.55rem',
+                fontSize: '0.84rem',
+                color: 'var(--muted)',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => void setRememberMeOption(e.target.checked)}
+                style={{ accentColor: '#10b981', width: 17, height: 17 }}
+              />
+              <span>Rester connecté sur cet appareil</span>
+            </label>
           )}
 
           {error && <div style={{ color: '#fb7185', fontSize: '0.84rem', fontWeight: 700 }}>❌ {error}</div>}

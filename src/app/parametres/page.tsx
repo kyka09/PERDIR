@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -11,18 +12,22 @@ import {
   LogOut,
   Moon,
   ShieldCheck,
+  Smartphone,
   Sun,
   UserCircle2,
   ArrowLeftRight,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { getUIStrings } from '@/lib/i18n';
+import { APP_VERSION, isNativeAndroid } from '@/lib/storageAdapter';
 import type { AppLanguage, AppTheme } from '@/lib/types';
 
 export default function ParametresPage() {
   const router = useRouter();
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const {
     user,
+    rememberMe,
     preferences,
     syncStatus,
     supabaseEnabled,
@@ -156,15 +161,47 @@ export default function ParametresPage() {
             </div>
           </label>
 
-          <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', marginTop: 'auto' }}>
+          <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', marginTop: 'auto', alignItems: 'center' }}>
             {user.role === 'admin' && (
               <Link href="/admin" className="btn btn-gold">
                 <ShieldCheck size={15} /> {t.openAdminBtn}
               </Link>
             )}
-            <button type="button" className="btn btn-rose" onClick={() => void handleSignOut()}>
-              <LogOut size={15} /> {t.signOutBtn}
-            </button>
+            {!confirmLogout ? (
+              <button type="button" className="btn btn-rose" onClick={() => setConfirmLogout(true)}>
+                <LogOut size={15} /> {t.signOutBtn}
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn btn-rose" onClick={() => void handleSignOut()}>
+                  Confirmer la déconnexion
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmLogout(false)}>
+                  Annuler
+                </button>
+              </>
+            )}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
+              paddingTop: '0.6rem',
+              borderTop: '1px solid var(--border)',
+              fontSize: '0.76rem',
+              color: 'var(--muted)',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+              <Smartphone size={13} /> Session :{' '}
+              <strong>{rememberMe ? 'Persistante (Rester connecté)' : 'Temporaire'}</strong> •{' '}
+              {isNativeAndroid() ? 'Android Natif' : 'Web / PWA'}
+            </span>
+            <span>Version {APP_VERSION}</span>
           </div>
         </section>
 

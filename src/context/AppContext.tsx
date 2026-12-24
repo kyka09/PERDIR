@@ -15,6 +15,13 @@ import {
 } from '@/lib/types';
 import { SEED_ANNALES, SEED_COURSES } from '@/lib/seed-data';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
+import {
+  clearAllAuthStorage,
+  consumeSessionExpired,
+  getRememberMe,
+  markSessionExpired,
+  setRememberMe,
+} from '@/lib/storageAdapter';
 
 const LOCAL_KEY = 'cours_audio_app_state_v1';
 
@@ -37,6 +44,9 @@ interface AppContextValue {
   notes: TimestampedNote[];
   submissions: AnnaleSubmission[];
   user: UserProfile | null;
+  authReady: boolean;
+  rememberMe: boolean;
+  sessionExpiredNotice: boolean;
   preferences: UserPreferences;
   syncStatus: 'idle' | 'hydrating' | 'saving' | 'saved' | 'local';
   allUsers: UserProfile[];
@@ -46,6 +56,7 @@ interface AppContextValue {
   toastMessage: string | null;
   showToast: (msg: string) => void;
   updatePreferences: (patch: Partial<UserPreferences>) => void;
+  setRememberMeOption: (enabled: boolean) => Promise<void>;
   // Audio controls
   playCourseAudio: (courseId: string, track: 1 | 2, startTimeSec?: number) => void;
   togglePlayPause: () => void;
@@ -63,7 +74,7 @@ interface AppContextValue {
   // Submissions
   addSubmission: (sub: AnnaleSubmission) => void;
   // Auth
-  signIn: (emailOrLogin: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  signIn: (emailOrLogin: string, password: string, remember?: boolean) => Promise<{ ok: boolean; error?: string }>;
   signUp: (email: string, login: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
   toggleReminders: (enabled: boolean) => void;
@@ -109,6 +120,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [notes, setNotes] = useState<TimestampedNote[]>([]);
   const [submissions, setSubmissions] = useState<AnnaleSubmission[]>([]);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [rememberMe, setRememberMeState] = useState(true);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_USER_PREFERENCES);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'hydrating' | 'saving' | 'saved' | 'local'>(
     isSupabaseConfigured ? 'idle' : 'local'
@@ -301,8 +315,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [mergePreferences]
   );
 
+  const setRememberMeOption = useCallback(async (enabled: boolean) => {
+    setRememberMeState(enabled);
+    await setRememberMe(enabled);
+  }, []);
+
   // Hydrate persisted state from localStorage (guest/local fallback) + Supabase Auth listener
   useEffect(() => {
+    let mounted = true;
+    void getRememberMe().then((val) => {
+      if (mounted) setRememberMeState(val);
+    });
+    void consumeSessionExpired().then((expired) => {
+      if (mounted && expired) setSessionExpiredNotice(true);
+    });
+
     const sb = getSupabaseClient();
     if (!sb) {
       try {
@@ -322,30 +349,73 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore corrupted storage
       }
+      setAuthReady(true);
       return;
     }
 
-    // When Supabase is enabled, check active session FIRST before using any local cache
-    sb.auth.getUser().then(({ data }) => {
-      if (data.user) {
-        void hydrateUserFromCloud(data.user, true);
-      } else {
-        try {
-          const raw = localStorage.getItem(LOCAL_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed.preferences) setPreferences(mergePreferences(parsed.preferences));
-            if (parsed.customCourses) setCourses(parsed.customCourses);
-            if (parsed.customAnnales) setAnnales(parsed.customAnnales);
+    // Read persisted session from @capacitor/preferences (Android) or localStorage (Web)
+    // NEVER sign out on simple offline/network errors; only invalidate on explicit 401/403 or invalid refresh token.
+    sb.auth
+      .getSession()
+      .then(async ({ data, error }) => {
+        if (error) {
+          const status = (error as { status?: number }).status;
+          const msg = error.message?.toLowerCase() || '';
+          const isAuthRevoked =
+            status === 401 ||
+            status === 403 ||
+            msg.includes('invalid refresh token') ||
+            msg.includes('refresh token not found');
+          if (isAuthRevoked) {
+            await clearAllAuthStorage();
+            await markSessionExpired(true);
+            if (mounted) {
+              setUser(null);
+              setSessionExpiredNotice(true);
+            }
           }
-        } catch {
-          // ignore
+          return;
         }
-      }
-    });
+
+        if (data.session?.user) {
+          // Restore cached profile immediately for offline resilience, then sync cloud
+          try {
+            const raw = localStorage.getItem(LOCAL_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed.user && parsed.user.id === data.session.user.id) {
+                setUser(parsed.user);
+                if (parsed.preferences) setPreferences(mergePreferences(parsed.preferences));
+                if (parsed.progressMap) setProgressMap(parsed.progressMap);
+                if (parsed.notes) setNotes(parsed.notes);
+                if (parsed.submissions) setSubmissions(parsed.submissions);
+              }
+            }
+          } catch {
+            // ignore
+          }
+          await hydrateUserFromCloud(data.session.user, true);
+        } else {
+          try {
+            const raw = localStorage.getItem(LOCAL_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed.preferences) setPreferences(mergePreferences(parsed.preferences));
+              if (parsed.customCourses) setCourses(parsed.customCourses);
+              if (parsed.customAnnales) setAnnales(parsed.customAnnales);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .finally(() => {
+        if (mounted) setAuthReady(true);
+      });
 
     const { data: authSub } = sb.auth.onAuthStateChange((event, session) => {
       if (session?.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')) {
+        setSessionExpiredNotice(false);
         void hydrateUserFromCloud(session.user, event === 'SIGNED_IN');
       } else if (event === 'SIGNED_OUT') {
         lastHydratedUserIdRef.current = null;
@@ -359,6 +429,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
+      mounted = false;
       authSub.subscription.unsubscribe();
     };
   }, [hydrateUserFromCloud, mergePreferences]);
@@ -731,7 +802,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // AUTH
   const signIn = useCallback(
-    async (emailOrLogin: string, password: string) => {
+    async (emailOrLogin: string, password: string, remember?: boolean) => {
+      if (typeof remember === 'boolean') {
+        setRememberMeState(remember);
+        await setRememberMe(remember);
+      }
+      setSessionExpiredNotice(false);
       const cleanId = emailOrLogin.trim();
       const sb = getSupabaseClient();
 
@@ -897,7 +973,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     const sb = getSupabaseClient();
-    if (sb) await sb.auth.signOut();
+    if (sb) {
+      await sb.auth.signOut().catch(() => {
+        // Never block local logout when offline
+      });
+    }
     lastHydratedUserIdRef.current = null;
     setUser(null);
     setProgressMap({});
@@ -905,11 +985,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSubmissions([]);
     setPreferences(DEFAULT_USER_PREFERENCES);
     setSyncStatus(isSupabaseConfigured ? 'idle' : 'local');
-    try {
-      localStorage.removeItem(LOCAL_KEY);
-    } catch {
-      // ignore
-    }
+    await clearAllAuthStorage();
     showToast('Déconnexion effectuée');
   }, [showToast]);
 
@@ -995,6 +1071,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         notes,
         submissions,
         user,
+        authReady,
+        rememberMe,
+        sessionExpiredNotice,
         preferences,
         syncStatus,
         allUsers,
@@ -1004,6 +1083,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toastMessage,
         showToast,
         updatePreferences,
+        setRememberMeOption,
         playCourseAudio,
         togglePlayPause,
         stopAudio,
