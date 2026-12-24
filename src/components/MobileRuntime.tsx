@@ -65,9 +65,9 @@ export function MobileRuntime() {
     let backHandle: { remove: () => Promise<void> } | null = null;
 
     void CapacitorApp.addListener('backButton', ({ canGoBack }) => {
-      // First close any open modal cleanly
-      const openModal = document.querySelector('.modal-backdrop');
-      if (openModal) {
+      // First close any open full-screen mobile menu or modal cleanly
+      const openOverlay = document.querySelector('.mobile-menu-overlay, .modal-backdrop');
+      if (openOverlay) {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
         return;
       }
