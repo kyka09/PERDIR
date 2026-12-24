@@ -771,6 +771,24 @@ export const SEED_ANNALES: AnnaleItem[] = [
     is_published: true,
   },
   {
+    id: 'annale-2019-interne',
+    year: 2019,
+    title: 'Concours interne 2019 — LPO A, Cordées de la réussite & mobilité en baccalauréat professionnel',
+    exam_type: 'Concours interne (5h)',
+    theme: 'Égalité des chances, Cordées & Voie professionnelle',
+    role_context: 'Proviseur·e adjoint·e en lycée polyvalent (LPO A) mobilisant les Cordées de la réussite, la mixité et la mobilité professionnelle/internationale en bac pro.',
+    subject_url: 'https://www.education.gouv.fr/les-concours-de-recrutement-de-personnels-de-direction-9947',
+    official_correction: 'Attendus officiels 2019 : Respect absolu de la voie hiérarchique (loyauté envers le proviseur et l’IA-DASEN), légalité budgétaire (vote du CA, autonomie du FSE/MDL, fonds sociaux sur avis de la commission), mobilisation volontaire et rémunérée des personnels (IMP/HSE/Pacte, jamais de bénévolat imposé), coéducation avec les familles (accord parental pour la mobilité), respect de la répartition des compétences Région (équipement, locaux, aides à la mobilité) / État (pédagogie), et ouverture inclusive des Cordées (priorité aux boursiers, adhésion volontaire).',
+    rubric: [
+      'Posture de chef d’établissement en LPO & respect de la voie hiérarchique',
+      'Sécurité juridique, budgétaire (CA, M9-6, autonomie FSE) et compétences Région/État',
+      'Pilotage des Cordées de la réussite, égalité des chances et mobilité bac pro',
+      'Coéducation avec les familles et respect du statut des personnels (ORS/IMP/HSE)',
+      'Anonymat strict, qualité rédactionnelle et opérationnalité du plan d’action'
+    ],
+    is_published: true,
+  },
+  {
     id: 'annale-epreuve-blanche-usb',
     year: 2026,
     title: 'Épreuve blanche n°1 (Clé USB) — Dossier complet d’entraînement 5h',

@@ -74,9 +74,38 @@ export interface AnnaleItem {
   is_published: boolean;
 }
 
+export type RedFlagCategory =
+  | 'Anonymat'
+  | 'Budget/FSE'
+  | 'RH'
+  | 'Gouvernance'
+  | 'Collectivité'
+  | 'Service public'
+  | 'Posture';
+
+export type RedFlagSeverity = 'eliminatoire' | 'majeure';
+
+export interface RedFlagViolation {
+  categorie: RedFlagCategory;
+  severite: RedFlagSeverity;
+  extrait: string;
+  regle_violee: string;
+  correction_attendue: string;
+}
+
+export interface SubjectCoherenceCheck {
+  sujet_selectionne: string;
+  sujet_detecte: string;
+  coherent: boolean;
+  alerte?: string;
+}
+
 export interface StrictCorrectionFeedback {
   strict_score: number;
   verdict: string;
+  plafond_applique?: string | null;
+  coherence_sujet?: SubjectCoherenceCheck;
+  erreurs_juridiques?: RedFlagViolation[];
   points_acquis: string[];
   manques_precis: string[];
   axes_reecriture: string[];

@@ -1,139 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
-import type { StrictCorrectionFeedback } from '@/lib/types';
+import type { RedFlagViolation, StrictCorrectionFeedback } from '@/lib/types';
+import {
+  applyRedFlagCeilings,
+  detectSubjectCoherence,
+  FREE_SUBJECT_RUBRIC,
+  runStrictSemanticAnalysis,
+  scanRedFlags,
+} from '@/lib/strict-grader';
 
 const ALLOWED_EXTS = ['.pdf', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
-function runDeterministicStrictAnalysis(
-  text: string,
-  annaleTitle: string,
-  rubric: string[]
-): StrictCorrectionFeedback {
-  const clean = text.trim();
-  const words = clean ? clean.split(/\s+/).length : 0;
-  const lower = clean.toLowerCase();
-
-  const hasHeader = /objet\s*:|à l['’]attention|acad[eé]mie|principal|proviseur|note\s+de\s+synth[eè]se/i.test(clean);
-  const hasProblematic = /\?|probl[eé]matique|comment\s+/i.test(clean);
-  const hasPlan = /(\bI\.\s|\bII\.\s|premi[eè]re partie|deuxi[eè]me partie|1\)\s|2\)\s)/i.test(clean);
-  const hasLegalRefs = /(code de l['’][eé]ducation|l\.\s?\d|r\.\s?\d|d[eé]cret|circulaire|loi|boen|article\s+40|m9-6|cgfp)/i.test(clean);
-  const hasInstances = /(conseil d['’]administration|conseil p[eé]dagogique|cesce|commission permanente|cvc|cvl|conseil [eé]cole-coll[eè]ge)/i.test(clean);
-  const hasIndicators = /(indicateur|calendrier|horizon|court terme|moyen terme|tableau de bord|ips|ival|ivac|[eé]valuation)/i.test(clean);
-
-  let score = 4.0;
-  const pointsAcquis: string[] = [];
-  const manques: string[] = [];
-  const axes: string[] = [];
-
-  if (words >= 350) {
-    score += 2.5;
-    pointsAcquis.push(`Volume rédigé substantiel (${words} mots analysés).`);
-  } else if (words >= 120) {
-    score += 1.0;
-    manques.push(`Développement trop court (${words} mots) : insuffisant pour une note de synthèse de 5 heures.`);
-    axes.push('Développer chaque sous-partie avec au moins 2 arguments croisant plusieurs documents du dossier.');
-  } else {
-    manques.push(`Copie très incomplète (${words} mots seulement) : un jury PERDIR sanctionne lourdement l’absence de développement.`);
-    axes.push('Rédiger l’intégralité de la note (introduction problématisée, 2 parties / 4 sous-parties, conclusion opérationnelle).');
-  }
-
-  if (hasHeader) {
-    score += 1.5;
-    pointsAcquis.push('Codes administratifs et posture de chef d’établissement amorcés (en-tête / objet / destinataire).');
-  } else {
-    manques.push('Absence d’en-tête administratif complet (Timbre, Destinataire, Objet précis) — faute de forme majeure.');
-    axes.push('Ajouter systématiquement : Académie / EPLE, Émetteur, Destinataire exact de la commande, Date et Objet précis.');
-  }
-
-  if (hasProblematic) {
-    score += 1.5;
-    pointsAcquis.push('Tentative de problématisation repérée.');
-  } else {
-    manques.push('Problématique absente ou trop descriptive : la copie ressemble à un simple résumé.');
-    axes.push('Formuler une problématique managériale claire dans l’introduction avant l’annonce explicite du plan.');
-  }
-
-  if (hasPlan) {
-    score += 2.0;
-    pointsAcquis.push('Structure apparente repérable dans le devoir.');
-  } else {
-    manques.push('Plan apparent (I / II, A / B) non visible : lisibilité insuffisante pour un correcteur.');
-    axes.push('Structurer la note en deux parties équilibrées avec titres opérationnels et phrases de transition.');
-  }
-
-  if (hasLegalRefs) {
-    score += 2.0;
-    pointsAcquis.push('Références réglementaires et juridiques mobilisées.');
-  } else {
-    manques.push('Ancrage juridique quasi absent : aucun texte précis (Code de l’éducation, décret, circulaire) cité.');
-    axes.push('Appuyer chaque axe sur les textes exacts du dossier (articles L./R., circulaires 2024–2026) sans réciter hors-sol.');
-  }
-
-  if (hasInstances) {
-    score += 1.5;
-    pointsAcquis.push('Mobilisation pertinente des instances de l’EPLE (CA, Conseil pédagogique, CESCE...).');
-  } else {
-    manques.push('Gouvernance EPLE non explicitée : on ne voit pas quelles instances sont consultées ou délibèrent.');
-    axes.push('Distinguier clairement ce qui relève du Conseil pédagogique (propose), du CESCE, de la CP et du CA (adopte).');
-  }
-
-  if (hasIndicators) {
-    score += 1.5;
-    pointsAcquis.push('Présence d’une logique de suivi, calendrier ou indicateurs d’évaluation.');
-  } else {
-    manques.push('Absence d’indicateurs chiffrés et d’échéancier réaliste pour piloter les propositions.');
-    axes.push('Associer à chaque action un responsable, une échéance (court/moyen/long terme) et 2 indicateurs de suivi.');
-  }
-
-  // Strict cap so incomplete work is never inflated
-  if (words < 150) score = Math.min(score, 7.5);
-  else if (words < 300) score = Math.min(score, 10.5);
-  score = Math.max(1.5, Math.min(16.5, Math.round(score * 2) / 2));
-
-  if (pointsAcquis.length === 0) {
-    pointsAcquis.push('Effort d’engagement dans l’exercice — base à retravailler intégralement sur la méthode.');
-  }
-
-  const verdict =
-    score >= 13
-      ? `Copie sérieuse sur « ${annaleTitle} », mais perfectible sur la précision juridique et l’opérationnalité pour sécuriser l’admissibilité.`
-      : score >= 10
-      ? `Niveau juste limite d’admissibilité (${score}/20) : des bases sont présentes mais plusieurs attendus essentiels du jury restent insuffisamment traités.`
-      : `Travail insuffisant en l’état (${score}/20) au regard des exigences strictes d’un jury PERDIR : reprise méthodologique indispensable.`;
-
-  const grille = (rubric.length ? rubric : ['Posture', 'Cadre juridique', 'Plan apparent', 'Opérationnalité', 'Expression']).slice(0, 5).map((crit, idx) => {
-    const partial = Math.max(0.5, Math.min(4, Math.round(((score / 20) * 4 + (idx % 2 === 0 ? 0.25 : -0.25)) * 2) / 2));
-    return {
-      critere: crit,
-      note: `${partial}/4`,
-      commentaire:
-        partial >= 2.5
-          ? 'Élément présent mais à renforcer par des références plus précises et contextualisées.'
-          : 'Insuffisamment démontré dans la copie ; risque de perte de points importante devant le jury.',
-    };
-  });
-
-  // Detect unexplained acronyms
-  if (/\b(eple|dhg|cesce|ppms|rgp|ivac|ival)\b/i.test(lower) && !/établissement public local/i.test(lower)) {
-    manques.push('Sigles employés sans explicitation à la première occurrence (point systématiquement sanctionné par les jurys).');
-    axes.push('Expliciter chaque sigle lors de sa première apparition dans la copie.');
-  }
-
-  return {
-    strict_score: score,
-    verdict,
-    points_acquis: pointsAcquis,
-    manques_precis: manques,
-    axes_reecriture: axes,
-    grille_detaillee: grille,
-    mode: 'moteur-strict-local',
-  };
-}
-
 export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
-    const annaleTitle = String(formData.get('annaleTitle') || 'Annale PERDIR');
+    const annaleId = String(formData.get('annaleId') || '__libre__');
+    const annaleTitle = String(formData.get('annaleTitle') || 'Autre session / Sujet libre');
     const officialCorrection = String(formData.get('officialCorrection') || '');
     const rubricRaw = String(formData.get('rubric') || '[]');
     const pastedText = String(formData.get('pastedText') || '').trim();
@@ -172,30 +54,67 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Aucune copie fournie.' }, { status: 400 });
     }
 
+    // Always run subject coherence & deterministic red-flag detection first
+    const { coherence, effectiveTitle, effectiveRubric } = detectSubjectCoherence(
+      extractedText,
+      annaleId,
+      annaleTitle
+    );
+    const activeRubric =
+      effectiveRubric && effectiveRubric.length
+        ? effectiveRubric
+        : rubric.length
+          ? rubric
+          : FREE_SUBJECT_RUBRIC;
+    const deterministicViolations = extractedText ? scanRedFlags(extractedText) : [];
+
     const geminiKey = process.env.GEMINI_API_KEY || '';
     const geminiModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
     if (geminiKey && !geminiKey.includes('votre_cle')) {
-      const prompt = `Tu es un président de jury PERDIR (Éducation nationale) réputé pour sa rigueur.
-Évalue la copie déposée pour le sujet : "${annaleTitle}".
-Corrigé officiel de référence : ${officialCorrection}
-Grille officielle : ${rubric.join(' | ')}
+      const prompt = `Tu es un président de jury du concours de Personnel de Direction (PERDIR — Éducation nationale) extrêmement rigoureux en droit administratif, finances publiques EPLE (M9-6) et management public.
 
-CONSIGNES DE NOTATION STRICTES :
-- Sois bienveillant sur le fond mais VOLONTAIREMENT STRICT ET EXIGEANT (ne jamais survaloriser un travail court, hors-sujet, imprécis ou sans cadre juridique).
-- Sanctionne l'absence d'en-tête administratif, de problématique, de plan apparent en 2 parties, de citations juridiques ou de sigles explicités.
-- Retourne UNIQUEMENT un JSON valide :
+SUJET SÉLECTIONNÉ : "${annaleTitle}"
+SUJET DÉTECTÉ DANS LA COPIE : "${effectiveTitle}"
+${!coherence.coherent ? `ALERTE DÉCALAGE : ${coherence.alerte} — Évalue la copie selon le SUJET RÉELLEMENT TRAITÉ dans le texte, JAMAIS selon la grille d'une autre session.` : ''}
+${coherence.coherent && officialCorrection ? `Corrigé officiel de référence : ${officialCorrection}` : ''}
+Grille d'évaluation : ${activeRubric.join(' | ')}
+
+RÈGLES ÉLIMINATOIRES ET GARDE-FOUS IMPÉRATIFS (À SCANNER AVANT TOUTE NOTE) :
+1. Ne donne JAMAIS de points simplement pour la présence de sigles (CA, EPLE, PsyEN) ou pour la longueur du texte : analyse le SENS et la LÉGALITÉ de chaque proposition.
+2. Détecte et cite mot pour mot entre guillemets CHAQUE faute appartenant à ces catégories :
+   - "Anonymat" (severite: "eliminatoire") : nom propre, prénom, signature, mail, téléphone ou mention identifiant le candidat -> NOTE PLAFONNÉE À 0/20.
+   - "Budget/FSE" : gestion de fait (taper/prélever/utiliser le FSE, la MDL ou la coopérative scolaire), engager des dépenses sans vote du CA, détourner les fonds sociaux hors commission.
+   - "RH" : imposer des heures bénévoles / hors ORS sans IMP/HSE/Pacte, sanction disciplinaire hors compétence (sur personnels ou exclusion définitive sans conseil de discipline).
+   - "Gouvernance" : prendre un « arrêté » (incompétence du chef d'établissement), signer une convention ou modifier le projet d'établissement sans vote du CA, contourner le Conseil pédagogique.
+   - "Collectivité" : demander à la Région ou au Département de gérer la pédagogie, les programmes ou les enseignants, ou confondre Département (collège) et Région (lycée).
+   - "Service public" : exclure/écarter les familles de la coéducation, rendre obligatoire un dispositif volontaire (Cordées, mobilité), discriminer ou écarter des boursiers.
+   - "Posture" : sauter le chef d'établissement / rompre la voie hiérarchique, dicter un discours ou un budget à l'IA-DASEN ou au Recteur, fixer un ultimatum à un supérieur, ton familier.
+3. PLAFONNEMENT STRICT :
+   - Rupture d'anonymat -> 0/20.
+   - >= 2 fautes juridiques/statutaires graves -> la note globale NE PEUT PAS DÉPASSER 5/20 (et 0 à 4/20 en cas d'accumulation).
+
+Retourne UNIQUEMENT un JSON valide respectant exactement ce schéma :
 {
-  "strict_score": 11.5,
+  "strict_score": 3.5,
   "verdict": "...",
+  "erreurs_juridiques": [
+    {
+      "categorie": "Anonymat|Budget/FSE|RH|Gouvernance|Collectivité|Service public|Posture",
+      "severite": "eliminatoire|majeure",
+      "extrait": "citation exacte de la copie",
+      "regle_violee": "règle officielle exacte (Code de l'éducation / M9-6 / CGFP)",
+      "correction_attendue": "ce qu'il fallait proposer légalement"
+    }
+  ],
   "points_acquis": ["..."],
   "manques_precis": ["..."],
   "axes_reecriture": ["..."],
-  "grille_detaillee": [{"critere":"...", "note":"2/4", "commentaire":"..."}]
+  "grille_detaillee": [{"critere":"...", "note":"0.5/4", "commentaire":"..."}]
 }`;
 
       const parts: Array<Record<string, unknown>> = [{ text: prompt }];
-      if (extractedText) parts.push({ text: `COPIE DU CANDIDAT :\n${extractedText.slice(0, 18000)}` });
+      if (extractedText) parts.push({ text: `COPIE DU CANDIDAT :\n${extractedText.slice(0, 22000)}` });
       if (inlineBase64 && (inlineBase64.mimeType.startsWith('image/') || inlineBase64.mimeType === 'application/pdf')) {
         parts.push({ inlineData: inlineBase64 });
       }
@@ -207,7 +126,7 @@ CONSIGNES DE NOTATION STRICTES :
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ role: 'user', parts }],
-            generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
+            generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
           }),
         }
       );
@@ -220,10 +139,36 @@ CONSIGNES DE NOTATION STRICTES :
           .map((p: { text: string }) => p.text)
           .join('');
         try {
-          const parsed = JSON.parse(visibleText);
+          const parsed = JSON.parse(visibleText) as Partial<StrictCorrectionFeedback>;
+          const llmViolations: RedFlagViolation[] = Array.isArray(parsed.erreurs_juridiques)
+            ? parsed.erreurs_juridiques
+            : [];
+
+          // Merge deterministic violations that LLM might have missed (dedup by category+excerpt)
+          const mergedViolations: RedFlagViolation[] = [...llmViolations];
+          for (const dv of deterministicViolations) {
+            const alreadyCovered = mergedViolations.some(
+              (lv) =>
+                lv.categorie === dv.categorie &&
+                lv.extrait.toLowerCase().includes(dv.extrait.slice(0, 24).toLowerCase())
+            );
+            if (!alreadyCovered) mergedViolations.push(dv);
+          }
+
+          const rawLlmScore = typeof parsed.strict_score === 'number' ? parsed.strict_score : 5;
+          const { finalScore, plafond } = applyRedFlagCeilings(rawLlmScore, mergedViolations);
+
           return NextResponse.json({
             feedback: {
-              ...parsed,
+              strict_score: Math.min(rawLlmScore, finalScore),
+              verdict: parsed.verdict || `Évaluation stricte sur « ${effectiveTitle} ».`,
+              plafond_applique: plafond,
+              coherence_sujet: coherence,
+              erreurs_juridiques: mergedViolations,
+              points_acquis: Array.isArray(parsed.points_acquis) ? parsed.points_acquis : [],
+              manques_precis: Array.isArray(parsed.manques_precis) ? parsed.manques_precis : [],
+              axes_reecriture: Array.isArray(parsed.axes_reecriture) ? parsed.axes_reecriture : [],
+              grille_detaillee: Array.isArray(parsed.grille_detaillee) ? parsed.grille_detaillee : [],
               mode: 'gemini-strict',
             },
           });
@@ -233,8 +178,10 @@ CONSIGNES DE NOTATION STRICTES :
       }
     }
 
-    const fallbackText = extractedText || `Document déposé (${file?.name || 'copie'}). Ajoutez GEMINI_API_KEY pour l’OCR/lecture directe des PDF et images.`;
-    const feedback = runDeterministicStrictAnalysis(fallbackText, annaleTitle, rubric);
+    const fallbackText =
+      extractedText ||
+      `Document déposé (${file?.name || 'copie'}). Ajoutez GEMINI_API_KEY pour l’OCR/lecture directe des PDF et images.`;
+    const feedback = runStrictSemanticAnalysis(fallbackText, annaleId, annaleTitle, activeRubric);
     return NextResponse.json({ feedback });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Erreur interne';

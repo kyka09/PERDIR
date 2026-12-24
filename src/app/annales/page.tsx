@@ -1,14 +1,15 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, FileUp, Scale, Sparkles } from 'lucide-react';
+import { AlertOctagon, AlertTriangle, CheckCircle2, Download, FileUp, Scale, ShieldAlert, Sparkles } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import type { StrictCorrectionFeedback } from '@/lib/types';
 
 export default function AnnalesPage() {
   const { annales, submissions, addSubmission, showToast } = useApp();
   const [yearFilter, setYearFilter] = useState<string>('all');
-  const [selectedAnnaleId, setSelectedAnnaleId] = useState(annales[0]?.id || '');
+  const [selectedAnnaleId, setSelectedAnnaleId] = useState<string>('__libre__');
+  const [customSubjectTitle, setCustomSubjectTitle] = useState('');
   const [openCorrections, setOpenCorrections] = useState<Record<string, boolean>>({});
   const [file, setFile] = useState<File | null>(null);
   const [pastedCopy, setPastedCopy] = useState('');
@@ -28,8 +29,9 @@ export default function AnnalesPage() {
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const annale = visibleAnnales.find((a) => a.id === selectedAnnaleId);
-    if (!annale) return;
+    const isFree = selectedAnnaleId === '__libre__';
+    const annale = isFree ? null : visibleAnnales.find((a) => a.id === selectedAnnaleId);
+    if (!isFree && !annale) return;
     if (!file && pastedCopy.trim().length < 30) {
       showToast('⚠️ Déposez un fichier (PDF, DOCX, TXT, image) ou collez votre copie (≥ 30 car.).');
       return;
@@ -38,10 +40,13 @@ export default function AnnalesPage() {
     setSubmitting(true);
     try {
       const fd = new FormData();
-      fd.append('annaleId', annale.id);
-      fd.append('annaleTitle', annale.title);
-      fd.append('officialCorrection', annale.official_correction);
-      fd.append('rubric', JSON.stringify(annale.rubric));
+      const effectiveTitle = isFree
+        ? customSubjectTitle.trim() || 'Autre session / Sujet libre'
+        : annale!.title;
+      fd.append('annaleId', isFree ? '__libre__' : annale!.id);
+      fd.append('annaleTitle', effectiveTitle);
+      fd.append('officialCorrection', annale?.official_correction || '');
+      fd.append('rubric', JSON.stringify(annale?.rubric || []));
       if (file) fd.append('file', file);
       if (pastedCopy.trim()) fd.append('pastedText', pastedCopy.trim());
 
@@ -56,8 +61,8 @@ export default function AnnalesPage() {
       setLatestResult(fb);
       addSubmission({
         id: `sub-${Date.now()}`,
-        annale_id: annale.id,
-        annale_title: annale.title,
+        annale_id: isFree ? '__libre__' : annale!.id,
+        annale_title: fb.coherence_sujet?.sujet_detecte || effectiveTitle,
         file_name: file ? file.name : 'Copie saisie en ligne.txt',
         strict_score: fb.strict_score,
         feedback: fb,
@@ -97,6 +102,7 @@ export default function AnnalesPage() {
             <div>
               <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>Sujet d’annale de référence</label>
               <select className="select" style={{ width: '100%' }} value={selectedAnnaleId} onChange={(e) => setSelectedAnnaleId(e.target.value)}>
+                <option value="__libre__">[Sujet libre] Autre session / Détection automatique du sujet</option>
                 {visibleAnnales.map((a) => (
                   <option key={a.id} value={a.id}>
                     [{a.year}] {a.title}
@@ -104,6 +110,22 @@ export default function AnnalesPage() {
                 ))}
               </select>
             </div>
+
+            {selectedAnnaleId === '__libre__' && (
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>
+                  Intitulé du sujet (optionnel — détection automatique si vide)
+                </label>
+                <input
+                  type="text"
+                  className="input"
+                  style={{ width: '100%' }}
+                  placeholder="Ex. Session 2019 — LPO A, Cordées de la réussite et mobilité en bac pro"
+                  value={customSubjectTitle}
+                  onChange={(e) => setCustomSubjectTitle(e.target.value)}
+                />
+              </div>
+            )}
 
             <div>
               <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>Fichier de votre copie (optionnel si texte collé)</label>
@@ -156,6 +178,100 @@ export default function AnnalesPage() {
               </div>
 
               <p><strong>Verdict :</strong> {latestResult.verdict}</p>
+
+              {latestResult.coherence_sujet && (
+                <div
+                  style={{
+                    padding: '0.75rem 0.9rem',
+                    borderRadius: 12,
+                    border: latestResult.coherence_sujet.coherent
+                      ? '1px solid rgba(59, 130, 246, 0.35)'
+                      : '1px solid rgba(245, 158, 11, 0.55)',
+                    background: latestResult.coherence_sujet.coherent
+                      ? 'rgba(59, 130, 246, 0.1)'
+                      : 'rgba(245, 158, 11, 0.14)',
+                    fontSize: '0.83rem',
+                  }}
+                >
+                  <div>
+                    <strong>Sujet analysé :</strong> {latestResult.coherence_sujet.sujet_detecte}
+                  </div>
+                  {!latestResult.coherence_sujet.coherent && latestResult.coherence_sujet.alerte && (
+                    <div style={{ marginTop: '0.35rem', color: 'var(--gold)', fontWeight: 600 }}>
+                      ⚠️ {latestResult.coherence_sujet.alerte}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {latestResult.plafond_applique && (
+                <div
+                  style={{
+                    padding: '0.75rem 0.9rem',
+                    borderRadius: 12,
+                    border: '1px solid rgba(244, 63, 94, 0.55)',
+                    background: 'rgba(244, 63, 94, 0.15)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    fontWeight: 700,
+                    color: '#fb7185',
+                  }}
+                >
+                  <AlertOctagon size={18} />
+                  <span>{latestResult.plafond_applique}</span>
+                </div>
+              )}
+
+              <div
+                style={{
+                  padding: '0.9rem',
+                  borderRadius: 12,
+                  border: '1px solid rgba(244, 63, 94, 0.45)',
+                  background: 'rgba(244, 63, 94, 0.08)',
+                }}
+              >
+                <strong style={{ color: 'var(--rose)', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.55rem' }}>
+                  <ShieldAlert size={16} /> Erreurs juridiques, réglementaires et de posture détectées ({latestResult.erreurs_juridiques?.length || 0})
+                </strong>
+                {!latestResult.erreurs_juridiques || latestResult.erreurs_juridiques.length === 0 ? (
+                  <p style={{ color: 'var(--emerald)', fontSize: '0.83rem' }}>
+                    Aucune faute juridique, statutaire, budgétaire ou de rupture d’anonymat majeure détectée.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                    {latestResult.erreurs_juridiques.map((err, i) => (
+                      <div
+                        key={i}
+                        style={{
+                          padding: '0.7rem 0.85rem',
+                          borderRadius: 10,
+                          background: 'var(--surface-solid)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.3rem',
+                          fontSize: '0.82rem',
+                        }}
+                      >
+                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span className="badge badge-rose">{err.categorie}</span>
+                          <span className={`badge ${err.severite === 'eliminatoire' ? 'badge-rose' : 'badge-gold'}`}>
+                            {err.severite === 'eliminatoire' ? 'ÉLIMINATOIRE' : 'FAUTE MAJEURE'}
+                          </span>
+                        </div>
+                        <div style={{ fontStyle: 'italic', color: 'var(--text)' }}>« {err.extrait} »</div>
+                        <div style={{ color: 'var(--muted)' }}>
+                          <strong style={{ color: 'var(--rose)' }}>Règle violée :</strong> {err.regle_violee}
+                        </div>
+                        <div style={{ color: 'var(--muted)' }}>
+                          <strong style={{ color: 'var(--emerald)' }}>Correction attendue :</strong> {err.correction_attendue}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div>
                 <strong style={{ color: 'var(--emerald)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
