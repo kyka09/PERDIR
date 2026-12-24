@@ -1,0 +1,17 @@
+name: Rappels E-mail Répétition Espacée (J+1 / J+3 / J+7)
+
+on:
+  schedule:
+    # Exécution quotidienne à 08h00 UTC (09h00 heure de Paris hiver / 10h00 été)
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Déclencher /api/cron/reminders sur Vercel
+        run: |
+          curl -fsSL -X POST "${{ secrets.APP_URL }}/api/cron/reminders" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json"
