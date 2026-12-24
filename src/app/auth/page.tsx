@@ -25,7 +25,13 @@ export default function AuthPage() {
     if (mode === 'forgot') {
       const sb = getSupabaseClient();
       if (sb) {
-        const { error: resetErr } = await sb.auth.resetPasswordForEmail(email.trim());
+        const appOrigin =
+          typeof window !== 'undefined'
+            ? window.location.origin
+            : process.env.NEXT_PUBLIC_APP_URL || 'https://perdir-tau.vercel.app';
+        const { error: resetErr } = await sb.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: `${appOrigin}/auth`,
+        });
         if (resetErr) setError(resetErr.message);
         else setInfo('Un lien de réinitialisation vous a été envoyé par e-mail.');
       } else {
