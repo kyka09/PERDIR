@@ -15,6 +15,7 @@ create table if not exists public.profiles (
   role text not null default 'user' check (role in ('user', 'admin')),
   status text not null default 'active' check (status in ('active', 'suspended')),
   reminders_enabled boolean not null default true,
+  preferences jsonb not null default '{"language":"fr","theme":"dark","showAnnalesTab":true,"showCloudBadge":true,"compactMode":false,"tabOrder":["courses","annales"]}'::jsonb,
   last_login_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()

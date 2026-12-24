@@ -1,15 +1,17 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import type {
-  ActivityLog,
-  AnnaleItem,
-  AnnaleSubmission,
-  CourseItem,
-  CourseProgress,
-  CourseStatus,
-  TimestampedNote,
-  UserProfile,
+import {
+  DEFAULT_USER_PREFERENCES,
+  type ActivityLog,
+  type AnnaleItem,
+  type AnnaleSubmission,
+  type CourseItem,
+  type CourseProgress,
+  type CourseStatus,
+  type TimestampedNote,
+  type UserPreferences,
+  type UserProfile,
 } from '@/lib/types';
 import { SEED_ANNALES, SEED_COURSES } from '@/lib/seed-data';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
@@ -35,12 +37,15 @@ interface AppContextValue {
   notes: TimestampedNote[];
   submissions: AnnaleSubmission[];
   user: UserProfile | null;
+  preferences: UserPreferences;
+  syncStatus: 'idle' | 'hydrating' | 'saving' | 'saved' | 'local';
   allUsers: UserProfile[];
   logs: ActivityLog[];
   audio: AudioPlayerState;
   supabaseEnabled: boolean;
   toastMessage: string | null;
   showToast: (msg: string) => void;
+  updatePreferences: (patch: Partial<UserPreferences>) => void;
   // Audio controls
   playCourseAudio: (courseId: string, track: 1 | 2, startTimeSec?: number) => void;
   togglePlayPause: () => void;
@@ -104,6 +109,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [notes, setNotes] = useState<TimestampedNote[]>([]);
   const [submissions, setSubmissions] = useState<AnnaleSubmission[]>([]);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_USER_PREFERENCES);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'hydrating' | 'saving' | 'saved' | 'local'>(
+    isSupabaseConfigured ? 'idle' : 'local'
+  );
+  const isHydratingCloudRef = useRef(false);
+  const lastHydratedUserIdRef = useRef<string | null>(null);
   const [allUsers, setAllUsers] = useState<UserProfile[]>(DEFAULT_DEMO_USERS);
   const [logs, setLogs] = useState<ActivityLog[]>([
     {
@@ -166,32 +177,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
-  // Hydrate persisted state from localStorage + Supabase Auth listener
+  // Apply theme, language & density to DOM immediately whenever preferences change
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed.progressMap) setProgressMap(parsed.progressMap);
-        if (parsed.notes) setNotes(parsed.notes);
-        if (parsed.submissions) setSubmissions(parsed.submissions);
-        if (parsed.user) setUser(parsed.user);
-        if (parsed.allUsers) setAllUsers(parsed.allUsers);
-        if (parsed.logs) setLogs(parsed.logs);
-        if (parsed.customCourses) setCourses(parsed.customCourses);
-        if (parsed.customAnnales) setAnnales(parsed.customAnnales);
-      }
-    } catch {
-      // ignore corrupted storage
-    }
+    if (typeof document === 'undefined') return;
+    document.documentElement.setAttribute('data-theme', preferences.theme);
+    document.documentElement.setAttribute('lang', preferences.language);
+    document.documentElement.setAttribute('data-density', preferences.compactMode ? 'compact' : 'comfortable');
+  }, [preferences.theme, preferences.language, preferences.compactMode]);
 
-    const sb = getSupabaseClient();
-    if (sb) {
-      const syncSupabaseUser = async (authUser: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null) => {
-        if (!authUser) return;
-        const { data: prof } = await sb.from('profiles').select('*').eq('id', authUser.id).single();
-        if (prof) {
-          setUser(prof as UserProfile);
+  const mergePreferences = useCallback((raw: unknown): UserPreferences => {
+    if (!raw || typeof raw !== 'object') return DEFAULT_USER_PREFERENCES;
+    const obj = raw as Partial<UserPreferences>;
+    return {
+      language: obj.language === 'en' || obj.language === 'es' ? obj.language : 'fr',
+      theme: obj.theme === 'light' ? 'light' : 'dark',
+      showAnnalesTab: typeof obj.showAnnalesTab === 'boolean' ? obj.showAnnalesTab : true,
+      showCloudBadge: typeof obj.showCloudBadge === 'boolean' ? obj.showCloudBadge : true,
+      compactMode: typeof obj.compactMode === 'boolean' ? obj.compactMode : false,
+      tabOrder:
+        Array.isArray(obj.tabOrder) && obj.tabOrder.length === 2
+          ? obj.tabOrder
+          : DEFAULT_USER_PREFERENCES.tabOrder,
+    };
+  }, []);
+
+  // Hydrate full user state (profile, preferences, progress, notes, submissions) from Supabase FIRST
+  // Prevents empty/stale local state from ever overwriting server data.
+  const hydrateUserFromCloud = useCallback(
+    async (
+      authUser: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null,
+      force = false
+    ) => {
+      const sb = getSupabaseClient();
+      if (!sb || !authUser) return;
+      if (!force && lastHydratedUserIdRef.current === authUser.id) return;
+
+      isHydratingCloudRef.current = true;
+      setSyncStatus('hydrating');
+      try {
+        const [profRes, progRes, notesRes, subsRes] = await Promise.all([
+          sb.from('profiles').select('*').eq('id', authUser.id).maybeSingle(),
+          sb.from('user_course_progress').select('*').eq('user_id', authUser.id),
+          sb.from('timestamped_notes').select('*').eq('user_id', authUser.id).order('created_at', { ascending: false }),
+          sb.from('annale_submissions').select('*').eq('user_id', authUser.id).order('created_at', { ascending: false }),
+        ]);
+
+        if (profRes.data) {
+          const prof = profRes.data as UserProfile;
+          setUser(prof);
+          setPreferences(mergePreferences(prof.preferences));
         } else {
           const fallbackLogin =
             (typeof authUser.user_metadata?.login === 'string' && authUser.user_metadata.login.trim()) ||
@@ -203,30 +237,135 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             role: 'user',
             status: 'active',
             reminders_enabled: true,
+            preferences: DEFAULT_USER_PREFERENCES,
             last_login_at: new Date().toISOString(),
             created_at: new Date().toISOString(),
           });
+          setPreferences(DEFAULT_USER_PREFERENCES);
         }
-      };
 
-      sb.auth.getUser().then(({ data }) => {
-        void syncSupabaseUser(data.user);
-      });
-
-      const { data: authSub } = sb.auth.onAuthStateChange((_event, session) => {
-        if (session?.user) {
-          void syncSupabaseUser(session.user);
+        if (Array.isArray(progRes.data)) {
+          const cloudMap: Record<string, CourseProgress> = {};
+          for (const row of progRes.data) {
+            cloudMap[row.course_id] = {
+              course_id: row.course_id,
+              status: row.status,
+              last_audio_track: row.last_audio_track === 2 ? 2 : 1,
+              last_timestamp_sec: Number(row.last_timestamp_sec) || 0,
+              best_quiz_score: Number(row.best_quiz_score) || 0,
+              quiz_attempts: Number(row.quiz_attempts) || 0,
+              is_favorite: Boolean(row.is_favorite),
+              first_listened_at: row.first_listened_at || undefined,
+              last_listened_at: row.last_listened_at || undefined,
+            };
+          }
+          setProgressMap(cloudMap);
         }
-      });
 
-      return () => {
-        authSub.subscription.unsubscribe();
-      };
-    }
-  }, []);
+        if (Array.isArray(notesRes.data)) {
+          setNotes(
+            notesRes.data.map((n) => ({
+              id: n.id,
+              course_id: n.course_id,
+              audio_track: n.audio_track === 2 ? 2 : 1,
+              timestamp_sec: Number(n.timestamp_sec) || 0,
+              content: n.content,
+              created_at: n.created_at,
+            }))
+          );
+        }
 
-  // Persist locally
+        if (Array.isArray(subsRes.data)) {
+          setSubmissions(
+            subsRes.data.map((s) => ({
+              id: s.id,
+              annale_id: s.annale_id,
+              annale_title:
+                SEED_ANNALES.find((a) => a.id === s.annale_id)?.title || s.annale_id,
+              file_name: s.file_name,
+              strict_score: Number(s.strict_score) || 0,
+              feedback: s.feedback,
+              created_at: s.created_at,
+            }))
+          );
+        }
+
+        lastHydratedUserIdRef.current = authUser.id;
+        setSyncStatus('saved');
+      } catch {
+        setSyncStatus('idle');
+      } finally {
+        isHydratingCloudRef.current = false;
+      }
+    },
+    [mergePreferences]
+  );
+
+  // Hydrate persisted state from localStorage (guest/local fallback) + Supabase Auth listener
   useEffect(() => {
+    const sb = getSupabaseClient();
+    if (!sb) {
+      try {
+        const raw = localStorage.getItem(LOCAL_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed.progressMap) setProgressMap(parsed.progressMap);
+          if (parsed.notes) setNotes(parsed.notes);
+          if (parsed.submissions) setSubmissions(parsed.submissions);
+          if (parsed.user) setUser(parsed.user);
+          if (parsed.preferences) setPreferences(mergePreferences(parsed.preferences));
+          if (parsed.allUsers) setAllUsers(parsed.allUsers);
+          if (parsed.logs) setLogs(parsed.logs);
+          if (parsed.customCourses) setCourses(parsed.customCourses);
+          if (parsed.customAnnales) setAnnales(parsed.customAnnales);
+        }
+      } catch {
+        // ignore corrupted storage
+      }
+      return;
+    }
+
+    // When Supabase is enabled, check active session FIRST before using any local cache
+    sb.auth.getUser().then(({ data }) => {
+      if (data.user) {
+        void hydrateUserFromCloud(data.user, true);
+      } else {
+        try {
+          const raw = localStorage.getItem(LOCAL_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed.preferences) setPreferences(mergePreferences(parsed.preferences));
+            if (parsed.customCourses) setCourses(parsed.customCourses);
+            if (parsed.customAnnales) setAnnales(parsed.customAnnales);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    const { data: authSub } = sb.auth.onAuthStateChange((event, session) => {
+      if (session?.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')) {
+        void hydrateUserFromCloud(session.user, event === 'SIGNED_IN');
+      } else if (event === 'SIGNED_OUT') {
+        lastHydratedUserIdRef.current = null;
+        setUser(null);
+        setProgressMap({});
+        setNotes([]);
+        setSubmissions([]);
+        setPreferences(DEFAULT_USER_PREFERENCES);
+        setSyncStatus('idle');
+      }
+    });
+
+    return () => {
+      authSub.subscription.unsubscribe();
+    };
+  }, [hydrateUserFromCloud, mergePreferences]);
+
+  // Persist locally (skipped while cloud hydration is running to avoid race conditions)
+  useEffect(() => {
+    if (isHydratingCloudRef.current) return;
     try {
       localStorage.setItem(
         LOCAL_KEY,
@@ -235,6 +374,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           notes,
           submissions,
           user,
+          preferences,
           allUsers,
           logs,
           customCourses: courses,
@@ -244,7 +384,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore quota errors
     }
-  }, [progressMap, notes, submissions, user, allUsers, logs, courses, annales]);
+  }, [progressMap, notes, submissions, user, preferences, allUsers, logs, courses, annales]);
 
   const upsertProgress = useCallback(
     (courseId: string, patch: Partial<CourseProgress>) => {
@@ -260,25 +400,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         const next: CourseProgress = { ...cur, ...patch };
         const sb = getSupabaseClient();
-        if (sb && user) {
-          void sb.from('user_course_progress').upsert(
-            {
-              user_id: user.id,
-              course_id: courseId,
-              status: next.status,
-              last_audio_track: next.last_audio_track,
-              last_timestamp_sec: next.last_timestamp_sec,
-              best_quiz_score: next.best_quiz_score,
-              quiz_attempts: next.quiz_attempts,
-              is_favorite: next.is_favorite,
-              first_listened_at: next.first_listened_at,
-              last_listened_at: next.last_listened_at,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: 'user_id,course_id' }
-          );
+        if (sb && user && !isHydratingCloudRef.current) {
+          setSyncStatus('saving');
+          void sb
+            .from('user_course_progress')
+            .upsert(
+              {
+                user_id: user.id,
+                course_id: courseId,
+                status: next.status,
+                last_audio_track: next.last_audio_track,
+                last_timestamp_sec: next.last_timestamp_sec,
+                best_quiz_score: next.best_quiz_score,
+                quiz_attempts: next.quiz_attempts,
+                is_favorite: next.is_favorite,
+                first_listened_at: next.first_listened_at,
+                last_listened_at: next.last_listened_at,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'user_id,course_id' }
+            )
+            .then(({ error }) => {
+              setSyncStatus(error ? 'idle' : 'saved');
+            });
         }
         return { ...prev, [courseId]: next };
+      });
+    },
+    [user]
+  );
+
+  const updatePreferences = useCallback(
+    (patch: Partial<UserPreferences>) => {
+      setPreferences((prev) => {
+        const next: UserPreferences = { ...prev, ...patch };
+        const sb = getSupabaseClient();
+        if (sb && user && !isHydratingCloudRef.current) {
+          setSyncStatus('saving');
+          void sb
+            .from('profiles')
+            .update({ preferences: next, updated_at: new Date().toISOString() })
+            .eq('id', user.id)
+            .then(({ error }) => {
+              setSyncStatus(error ? 'idle' : 'saved');
+            });
+        }
+        return next;
       });
     },
     [user]
@@ -540,17 +707,99 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addSubmission = useCallback(
     (sub: AnnaleSubmission) => {
       setSubmissions((prev) => [sub, ...prev]);
+      const sb = getSupabaseClient();
+      if (sb && user && !isHydratingCloudRef.current) {
+        setSyncStatus('saving');
+        void sb
+          .from('annale_submissions')
+          .insert({
+            user_id: user.id,
+            annale_id: sub.annale_id,
+            file_name: sub.file_name,
+            extracted_text: '',
+            strict_score: sub.strict_score,
+            feedback: sub.feedback,
+          })
+          .then(({ error }) => {
+            setSyncStatus(error ? 'idle' : 'saved');
+          });
+      }
       appendLog('DEPOT_ANNALE', 'annale', sub.annale_id, `${sub.file_name} (${sub.strict_score}/20)`);
     },
-    [appendLog]
+    [user, appendLog]
   );
 
   // AUTH
   const signIn = useCallback(
     async (emailOrLogin: string, password: string) => {
       const cleanId = emailOrLogin.trim();
+      const sb = getSupabaseClient();
 
-      // Vérification serveur dédiée pour le compte administrateur (ADMIN_INITIAL_PASSWORD)
+      if (sb) {
+        let emailToUse = cleanId;
+        if (!cleanId.includes('@')) {
+          if (cleanId.toLowerCase() === 'admin') {
+            const seedRes = await fetch('/api/admin/seed', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ login: 'admin', password }),
+            });
+            const seedPayload = await seedRes.json().catch(() => ({}));
+            if (seedRes.ok && seedPayload.email) {
+              emailToUse = seedPayload.email;
+            }
+          } else {
+            const { data: found } = await sb
+              .from('profiles')
+              .select('email')
+              .ilike('login', cleanId)
+              .maybeSingle();
+            if (found?.email) emailToUse = found.email;
+          }
+        }
+
+        const { data, error } = await sb.auth.signInWithPassword({ email: emailToUse, password });
+        if (!error && data.user) {
+          const { data: prof } = await sb.from('profiles').select('*').eq('id', data.user.id).maybeSingle();
+          if (prof?.status === 'suspended') {
+            await sb.auth.signOut();
+            return { ok: false, error: 'Compte suspendu par un administrateur.' };
+          }
+          // Hydrate exact cloud progress & preferences BEFORE returning
+          await hydrateUserFromCloud(data.user, true);
+          void sb.from('profiles').update({ last_login_at: new Date().toISOString() }).eq('id', data.user.id);
+          appendLog('CONNEXION', 'user', data.user.id, emailToUse, prof?.login || cleanId);
+          return { ok: true };
+        }
+
+        // Fallback serveur uniquement pour le compte admin si non présent dans Supabase Auth
+        if (cleanId.toLowerCase() === 'admin' || cleanId.toLowerCase() === 'admin@cours-audio.local') {
+          const res = await fetch('/api/admin/seed', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ login: 'admin', password }),
+          });
+          const payload = await res.json().catch(() => ({}));
+          if (!res.ok) return { ok: false, error: payload.error || 'Mot de passe administrateur invalide.' };
+          const adminProf: UserProfile = {
+            id: 'demo-admin-1',
+            email: payload.email || 'admin@cours-audio.local',
+            login: 'ADMIN',
+            role: 'admin',
+            status: 'active',
+            reminders_enabled: false,
+            preferences,
+            last_login_at: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+          };
+          setUser(adminProf);
+          appendLog('CONNEXION_ADMIN', 'user', adminProf.id, 'Connexion administrateur vérifiée', 'ADMIN');
+          return { ok: true };
+        }
+
+        return { ok: false, error: error?.message || 'Identifiants invalides.' };
+      }
+
       if (cleanId.toLowerCase() === 'admin' || cleanId.toLowerCase() === 'admin@cours-audio.local') {
         const res = await fetch('/api/admin/seed', {
           method: 'POST',
@@ -562,37 +811,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const adminProf: UserProfile = {
           id: 'demo-admin-1',
           email: payload.email || 'admin@cours-audio.local',
-          login: 'admin',
+          login: 'ADMIN',
           role: 'admin',
           status: 'active',
           reminders_enabled: false,
+          preferences,
           last_login_at: new Date().toISOString(),
           created_at: new Date().toISOString(),
         };
         setUser(adminProf);
-        appendLog('CONNEXION_ADMIN', 'user', adminProf.id, 'Connexion administrateur vérifiée', 'admin');
-        return { ok: true };
-      }
-
-      const sb = getSupabaseClient();
-      if (sb) {
-        let emailToUse = cleanId;
-        if (!cleanId.includes('@')) {
-          const { data: found } = await sb.from('profiles').select('email').eq('login', cleanId).single();
-          if (found?.email) emailToUse = found.email;
-        }
-        const { data, error } = await sb.auth.signInWithPassword({ email: emailToUse, password });
-        if (error || !data.user) return { ok: false, error: error?.message || 'Identifiants invalides.' };
-        const { data: prof } = await sb.from('profiles').select('*').eq('id', data.user.id).single();
-        if (prof?.status === 'suspended') {
-          await sb.auth.signOut();
-          return { ok: false, error: 'Compte suspendu par un administrateur.' };
-        }
-        if (prof) {
-          setUser(prof as UserProfile);
-          void sb.from('profiles').update({ last_login_at: new Date().toISOString() }).eq('id', data.user.id);
-        }
-        appendLog('CONNEXION', 'user', data.user.id, emailToUse, prof?.login);
+        appendLog('CONNEXION_ADMIN', 'user', adminProf.id, 'Connexion administrateur vérifiée', 'ADMIN');
         return { ok: true };
       }
 
@@ -620,7 +848,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       appendLog('CONNEXION', 'user', logged.id, logged.email, logged.login);
       return { ok: true };
     },
-    [allUsers, appendLog]
+    [allUsers, appendLog, hydrateUserFromCloud, preferences]
   );
 
   const signUp = useCallback(
@@ -670,7 +898,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(async () => {
     const sb = getSupabaseClient();
     if (sb) await sb.auth.signOut();
+    lastHydratedUserIdRef.current = null;
     setUser(null);
+    setProgressMap({});
+    setNotes([]);
+    setSubmissions([]);
+    setPreferences(DEFAULT_USER_PREFERENCES);
+    setSyncStatus(isSupabaseConfigured ? 'idle' : 'local');
+    try {
+      localStorage.removeItem(LOCAL_KEY);
+    } catch {
+      // ignore
+    }
     showToast('Déconnexion effectuée');
   }, [showToast]);
 
@@ -756,12 +995,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         notes,
         submissions,
         user,
+        preferences,
+        syncStatus,
         allUsers,
         logs,
         audio,
         supabaseEnabled: isSupabaseConfigured,
         toastMessage,
         showToast,
+        updatePreferences,
         playCourseAudio,
         togglePlayPause,
         stopAudio,

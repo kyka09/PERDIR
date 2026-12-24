@@ -98,6 +98,28 @@ export interface AnnaleSubmission {
   created_at: string;
 }
 
+export type AppLanguage = 'fr' | 'en' | 'es';
+export type AppTheme = 'dark' | 'light';
+export type NavTabId = 'courses' | 'annales';
+
+export interface UserPreferences {
+  language: AppLanguage;
+  theme: AppTheme;
+  showAnnalesTab: boolean;
+  showCloudBadge: boolean;
+  compactMode: boolean;
+  tabOrder: NavTabId[];
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  language: 'fr',
+  theme: 'dark',
+  showAnnalesTab: true,
+  showCloudBadge: true,
+  compactMode: false,
+  tabOrder: ['courses', 'annales'],
+};
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -105,6 +127,7 @@ export interface UserProfile {
   role: 'user' | 'admin';
   status: 'active' | 'suspended';
   reminders_enabled: boolean;
+  preferences?: UserPreferences;
   last_login_at: string;
   created_at: string;
 }

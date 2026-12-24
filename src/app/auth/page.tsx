@@ -81,6 +81,9 @@ export default function AuthPage() {
           </label>
 
           <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+            <Link href="/parametres" className="btn btn-primary">
+              Ouvrir les Paramètres
+            </Link>
             {user.role === 'admin' && (
               <Link href="/admin" className="btn btn-gold">
                 <ShieldCheck size={15} /> Ouvrir l’espace /admin
