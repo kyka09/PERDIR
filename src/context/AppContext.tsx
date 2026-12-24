@@ -519,29 +519,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(
     async (emailOrLogin: string, password: string) => {
       const cleanId = emailOrLogin.trim();
-      const sb = getSupabaseClient();
-      if (sb) {
-        let emailToUse = cleanId;
-        if (!cleanId.includes('@')) {
-          const { data: found } = await sb.from('profiles').select('email').eq('login', cleanId).single();
-          if (found?.email) emailToUse = found.email;
-        }
-        const { data, error } = await sb.auth.signInWithPassword({ email: emailToUse, password });
-        if (error || !data.user) return { ok: false, error: error?.message || 'Identifiants invalides.' };
-        const { data: prof } = await sb.from('profiles').select('*').eq('id', data.user.id).single();
-        if (prof?.status === 'suspended') {
-          await sb.auth.signOut();
-          return { ok: false, error: 'Compte suspendu par un administrateur.' };
-        }
-        if (prof) {
-          setUser(prof as UserProfile);
-          void sb.from('profiles').update({ last_login_at: new Date().toISOString() }).eq('id', data.user.id);
-        }
-        appendLog('CONNEXION', 'user', data.user.id, emailToUse, prof?.login);
-        return { ok: true };
-      }
 
-      // Local verification mode (validates admin login securely against server API when admin)
+      // Vérification serveur dédiée pour le compte administrateur (ADMIN_INITIAL_PASSWORD)
       if (cleanId.toLowerCase() === 'admin' || cleanId.toLowerCase() === 'admin@cours-audio.local') {
         const res = await fetch('/api/admin/seed', {
           method: 'POST',
@@ -562,6 +541,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         setUser(adminProf);
         appendLog('CONNEXION_ADMIN', 'user', adminProf.id, 'Connexion administrateur vérifiée', 'admin');
+        return { ok: true };
+      }
+
+      const sb = getSupabaseClient();
+      if (sb) {
+        let emailToUse = cleanId;
+        if (!cleanId.includes('@')) {
+          const { data: found } = await sb.from('profiles').select('email').eq('login', cleanId).single();
+          if (found?.email) emailToUse = found.email;
+        }
+        const { data, error } = await sb.auth.signInWithPassword({ email: emailToUse, password });
+        if (error || !data.user) return { ok: false, error: error?.message || 'Identifiants invalides.' };
+        const { data: prof } = await sb.from('profiles').select('*').eq('id', data.user.id).single();
+        if (prof?.status === 'suspended') {
+          await sb.auth.signOut();
+          return { ok: false, error: 'Compte suspendu par un administrateur.' };
+        }
+        if (prof) {
+          setUser(prof as UserProfile);
+          void sb.from('profiles').update({ last_login_at: new Date().toISOString() }).eq('id', data.user.id);
+        }
+        appendLog('CONNEXION', 'user', data.user.id, emailToUse, prof?.login);
         return { ok: true };
       }
 
@@ -602,10 +603,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       const sb = getSupabaseClient();
       if (sb) {
+        const appOrigin =
+          typeof window !== 'undefined'
+            ? window.location.origin
+            : process.env.NEXT_PUBLIC_APP_URL || 'https://perdir-tau.vercel.app';
         const { error } = await sb.auth.signUp({
           email: email.trim(),
           password,
-          options: { data: { login: login.trim(), role: 'user' } },
+          options: {
+            emailRedirectTo: `${appOrigin}/auth`,
+            data: { login: login.trim(), role: 'user' },
+          },
         });
         if (error) return { ok: false, error: error.message };
         return { ok: true };
